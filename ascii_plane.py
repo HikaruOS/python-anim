@@ -1,17 +1,18 @@
 import math, random, time, tkinter as tk
 
-C, R, CELL = 104, 40, 13
+C, R, CELL = 120, 48, 12
 RAMP = "rvjJfoSh4Gb6H8RM"
 BG = "#04070c"
 BODY, WING, GLASS = "#e6f6ff", "#86cbe6", "#ffffff"
-TR0, TR1 = "#4ff0e0", "#0d3446"
+TR0, TR1 = "#7ff8ea", "#12455c"
 SPARK = "#9fe8ff"
 
 MAX_SPEED = 30.0
 SPRING = 2.2
 DAMP = 2.6
-TRAIL_LIFE = 6.0
-TRAIL_MAX = 700
+TRAIL_LIFE = 14.0
+TRAIL_MAX = 160
+TRAIL_STEP = 0.5
 
 
 def lerp(a, b, t):
@@ -30,38 +31,117 @@ def glyph(v):
     return RAMP[int(round(v * (len(RAMP) - 1)))]
 
 
+# ── Детальный силуэт (вид сверху, нос вверху) ────────────────────────────
+# Полуширины по строкам: фюзеляж, законцовка крыла, начало мотогондолы.
+_PLANE_ROWS = [
+    (0.5, 0.0, 0.0), (1.4, 0.0, 0.0), (1.4, 0.0, 0.0), (2.4, 0.0, 0.0),
+    (2.5, 0.0, 0.0), (2.5, 0.0, 0.0), (2.5, 0.0, 0.0), (2.5, 0.0, 0.0),
+    (2.5, 0.0, 0.0), (2.5, 3.2, 0.0), (2.5, 5.2, 0.0), (2.5, 7.2, 0.0),
+    (2.5, 8.8, 3.2), (2.5, 10.0, 3.4), (2.5, 10.4, 3.5), (2.5, 10.4, 3.5),
+    (2.5, 9.6, 3.4), (2.5, 7.8, 3.2), (2.5, 5.8, 0.0), (2.5, 3.2, 0.0),
+    (2.4, 0.0, 0.0), (2.2, 0.0, 0.0), (2.0, 0.0, 0.0), (1.9, 4.6, 0.0),
+    (1.8, 4.2, 0.0), (1.6, 3.2, 0.0), (1.4, 0.0, 0.0), (1.1, 0.0, 0.0),
+    (0.8, 0.0, 0.0), (0.4, 0.0, 0.0),
+]
+_MAT = {
+    "F": (0.66, "#eaf7ff"),  # фюзеляж
+    "C": (0.95, "#ffffff"),  # кабина
+    "W": (0.48, "#8fd2ea"),  # крыло
+    "E": (0.82, "#dcf1ff"),  # мотогондола
+    "T": (0.42, "#79c0dd"),  # стабилизатор
+    "V": (0.60, "#e2f4ff"),  # киль
+}
+PLANE_SCALE = 0.66
+
+
+def _sprite():
+    """Вид сверху: тонкий фюзеляж, стреловидное крыло с хордой, стабилизатор, киль."""
+    W, H = 27, 32
+    cx = W // 2
+    rows = [["." for _ in range(W)] for _ in range(H)]
+    for r in range(H):
+        for c in range(W):
+            a = abs(c - cx)
+            if r <= 7:
+                fh = 0.45 + 1.05 * (r / 7.0) ** 0.5
+            elif r >= 26:
+                fh = 1.5 * max(0.0, 1.0 - ((r - 26) / 6.5) ** 1.4)
+            else:
+                fh = 1.5
+            ch = "F" if a <= fh else "."
+            if 1.0 < a <= 13.0:
+                le = 9.0 + 0.75 * (a - 1.0)
+                chord = 6.0 - 0.24 * (a - 1.0)
+                if le <= r <= le + chord:
+                    ch = "W"
+            if 4.0 <= a <= 5.6 and 13.0 <= r <= 19.5:
+                ch = "E"
+            if 1.0 < a <= 5.2:
+                lt = 25.0 + 0.70 * (a - 1.0)
+                if lt <= r <= lt + 2.0 - 0.10 * (a - 1.0):
+                    ch = "T"
+            if ch == "F" and r <= 3 and a <= 1.0:
+                ch = "C"
+            if r >= 28 and a <= 0.6:
+                ch = "V"
+            rows[r][c] = ch
+    return rows
+
+
+_SPRITE = _sprite()
+_SH, _SW = len(_SPRITE), len(_SPRITE[0])
+
+
+def _rotations():
+    """16 повёрнутых копий спрайта: целые клетки, без размытия сэмплингом."""
+    base = _SPRITE
+    H, W = len(base), len(base[0])
+    cx, cy = W / 2.0, H / 2.0
+    rad = int(math.hypot(W, H) / 2.0) + 2
+    cache = []
+    for k in range(16):
+        th = k * math.pi / 8.0
+        ca, sa = math.cos(th), math.sin(th)
+        cells = {}
+        for dy in range(-rad, rad + 1):
+            for dx in range(-rad, rad + 1):
+                hit = 0
+                mat = {}
+                for oy in (0.25, 0.75):
+                    for ox in (0.25, 0.75):
+                        fx, fy = dx + ox, dy + oy
+                        f = fx * ca + fy * sa
+                        sl = -fx * sa + fy * ca
+                        rr = int(cy - f / PLANE_SCALE)
+                        cc = int(cx + sl / PLANE_SCALE)
+                        if 0 <= rr < H and 0 <= cc < W:
+                            ch = base[rr][cc]
+                            if ch != ".":
+                                hit += 1
+                                mat[ch] = mat.get(ch, 0) + 1
+                if hit:
+                    ch = max(mat, key=mat.get)
+                    base_v, col = _MAT[ch]
+                    cov = hit / 4.0
+                    v = base_v * (0.55 + 0.45 * cov)
+                    if cov < 0.5:
+                        v *= 0.72
+                    cells[(dx, dy)] = (glyph(v), col)
+        cache.append(cells)
+    return cache
+
+
+_ROT = _rotations()
+
+
 def plane_cells(px, py, ang):
-    """Силуэт самолёта: локальные координаты вдоль курса, 3x3 подвыборка."""
+    k = int(round(ang / (math.pi / 8.0))) % 16
+    ox, oy = int(round(px)), int(round(py))
     out = {}
-    ca, sa = math.cos(ang), math.sin(ang)
-    for y in range(max(0, int(py) - 7), min(R, int(py) + 8)):
-        for x in range(max(0, int(px) - 7), min(C, int(px) + 8)):
-            acc = 0.0
-            col = BODY
-            for oy in (1 / 6, 0.5, 5 / 6):
-                for ox in (1 / 6, 0.5, 5 / 6):
-                    dx, dy = x + ox - px, y + oy - py
-                    f = dx * ca + dy * sa
-                    s = -dx * sa + dy * ca
-                    a = abs(s)
-                    v, c = 0.0, BODY
-                    if a <= 0.52 and -3.6 <= f <= 4.3:
-                        v = 0.95
-                        if f > 3.1:
-                            taper = 1.0 - (f - 3.1) / 1.2
-                            if a > 0.52 * taper:
-                                v = 0.0
-                        elif 1.5 <= f <= 2.5 and a <= 0.30:
-                            v, c = 1.0, GLASS
-                    if v == 0.0 and a <= 3.4 and (-0.55 - 0.58 * a) <= f <= (0.75 - 0.30 * a):
-                        v, c = 0.64, WING
-                    if v == 0.0 and a <= 1.7 and -3.1 <= f <= -2.25:
-                        v, c = 0.56, WING
-                    acc += v
-                    if v >= 0.9:
-                        col = c
-            if acc > 0:
-                out[(x, y)] = (glyph(acc / 9.0), col)
+    for (dx, dy), cell in _ROT[k].items():
+        x, y = ox + dx, oy + dy
+        if 0 <= x < C and 0 <= y < R:
+            out[(x, y)] = cell
     return out
 
 
@@ -117,7 +197,18 @@ class Plane:
             tgt = math.atan2(self.vy, self.vx)
             d = (tgt - self.ang + math.pi) % (2 * math.pi) - math.pi
             self.ang += d * min(1.0, dt * 7.0)
-        self.trail.append([self.px, self.py, 0.0])
+        # Точки следа ставим по расстоянию, а не каждый кадр: иначе на малой
+        # скорости след сжимается в точку, а на большой рвётся.
+        if not self.trail:
+            self.trail.append([self.px, self.py, 0.0])
+        else:
+            lx, ly = self.trail[-1][0], self.trail[-1][1]
+            gap = math.hypot(self.px - lx, self.py - ly)
+            if gap >= TRAIL_STEP:
+                # промежуточная точка: след остаётся непрерывной линией
+                if gap > TRAIL_STEP * 1.4:
+                    self.trail.append([(self.px + lx) / 2, (self.py + ly) / 2, 0.0])
+                self.trail.append([self.px, self.py, 0.0])
         if len(self.trail) > TRAIL_MAX:
             self.trail.pop(0)
         for p in self.trail:
@@ -146,7 +237,7 @@ class Plane:
                 continue
             cx, cy = int(round(x)), int(round(y))
             if 0 <= cx < C and 0 <= cy < R:
-                v = 0.14 + 0.84 * k * k
+                v = 0.26 + 0.72 * k ** 1.4
                 out[(cx, cy)] = (glyph(v), mix(TR1, TR0, k ** 0.75))
         for s in self.sparks:
             cx, cy = int(round(s[0])), int(round(s[1]))
