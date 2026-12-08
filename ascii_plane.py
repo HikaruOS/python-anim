@@ -50,6 +50,7 @@ _MAT = {
     "E": (0.82, "#dcf1ff"),  # мотогондола
     "T": (0.42, "#79c0dd"),  # стабилизатор
     "V": (0.60, "#e2f4ff"),  # киль
+    "L": (0.98, "#ffffff"),  # огни на законцовках
 }
 PLANE_SCALE = 0.66
 
@@ -84,6 +85,8 @@ def _sprite():
                 ch = "C"
             if r >= 28 and a <= 0.6:
                 ch = "V"
+            if a >= 11.5 and 17 <= r <= 22:
+                ch = "L"
             rows[r][c] = ch
     return rows
 
@@ -237,7 +240,7 @@ class Plane:
                 continue
             cx, cy = int(round(x)), int(round(y))
             if 0 <= cx < C and 0 <= cy < R:
-                v = 0.26 + 0.72 * k ** 1.4
+                v = 0.34 + 0.64 * k ** 1.25
                 out[(cx, cy)] = (glyph(v), mix(TR1, TR0, k ** 0.75))
         for s in self.sparks:
             cx, cy = int(round(s[0])), int(round(s[1]))
